@@ -1,0 +1,7 @@
+data/
+.venv/
+__pycache__/
+*.mp4
+
+# private call prep, not for a public repo
+docs/handoff.md
