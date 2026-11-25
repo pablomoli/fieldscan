@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Field Lock</title>
+<style>
+:root {
+  --bg: #0b0b0e; --panel: #141418; --line: #26262d; --text: #ececf1; --muted: #8b8b97;
+  --accent: #fb8761; --hot: #fcfdbf; --bad: #e8435a; --ok: #8fd694;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 14px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); }
+header h1 { font-size: 15px; margin: 0; letter-spacing: .04em; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+input[type=range] { width: 220px; accent-color: var(--accent); }
+button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 10px; font: inherit; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+#fr { font-variant-numeric: tabular-nums; min-width: 3.5em; }
+#keys { display: flex; gap: 6px; flex-wrap: wrap; }
+#keys button { padding: 3px 8px; font-size: 12px; }
+#keys button.good { border-color: var(--ok); }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px; padding: 10px 16px;
+  min-height: 0; }
+.pane { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; min-height: 0; touch-action: none; }
+.pane canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pane .tag { position: absolute; left: 10px; top: 8px; font-size: 11px; letter-spacing: .08em; color: var(--muted);
+  pointer-events: none; }
+.zoom { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
+.zoom button { padding: 2px 9px; }
+#side { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 10px; min-height: 0; }
+#pairs { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 8px 10px;
+  max-height: 32vh; overflow: auto; }
+#pairs table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12px; }
+#pairs td, #pairs th { padding: 3px 6px; text-align: left; border-bottom: 1px solid var(--line); }
+#pairs th { color: var(--muted); font-weight: 500; }
+#pairs tr.sel td { background: #22202a; }
+#pairs .need { color: var(--accent); }
+#pairs .bad { color: var(--bad); }
+#status { color: var(--muted); font-size: 12px; }
+.hint { color: var(--muted); font-size: 12px; }
+#tabs { display: none; }
+@media (max-width: 800px) {
+  /* one view at a time on a phone: the frame, the field side, or the list */
+  html, body { height: 100dvh; overflow: hidden; }
+  header { padding: 6px 8px; gap: 6px; }
+  header h1 { display: none; }
+  header .ctl { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+  header .ctl:first-of-type { width: 100%; }
+  input[type=range] { flex: 1; width: auto; min-width: 0; }
+  button { padding: 8px 10px; white-space: nowrap; }
+  #keys { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  #status { display: none; }
+  main { display: block; padding: 6px 8px 64px; position: relative; }
+  #fpane, #side { position: absolute; inset: 6px 8px 64px; }
+  #side { display: block; }
+  #mpane { position: absolute; inset: 0; }
+  #pairs { display: none; max-height: none; position: absolute; inset: 0; }
+  body:not(.tab-phone) #fpane { visibility: hidden; }
+  body:not(.tab-field) #mpane { visibility: hidden; }
+  body.tab-list #pairs { display: block; }
+  #tabs { display: flex; position: fixed; left: 8px; right: 8px; bottom: 8px; gap: 6px; z-index: 5; }
+  #tabs button { flex: 1; padding: 12px 0; font-size: 15px; background: var(--panel); }
+  #tabs button.on { background: #22202a; }
+  .zoom button { padding: 6px 12px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>FIELD LOCK</h1>
+  <div class="ctl">
+    <button id="prev">&lsaquo;</button>
+    <input id="slider" type="range" min="0" value="0">
+    <button id="next">&rsaquo;</button>
+    <span id="fr"></span>
+  </div>
+  <div class="ctl">
+    <button id="grid" class="on">Grid</button>
+    <button id="carry">Carry field points</button>
+    <button id="del">Delete pair</button>
+    <button id="lock">Mark Lockwood</button>
+    <button id="ref">Mark ref</button>
+    <button id="air">Air point</button>
+    <button id="view">Show drone</button>
+  </div>
+  <div id="keys"></div>
+  <span id="status"></span>
+</header>
+<main>
+  <div class="pane" id="fpane"><canvas id="fc"></canvas><span class="tag">PHONE FRAME</span>
+    <div class="zoom"><button data-z="f,1.4">+</button><button data-z="f,0.71">&minus;</button><button data-z="f,0">fit</button></div></div>
+  <div id="side">
+    <div class="pane" id="mpane"><canvas id="mc"></canvas><span class="tag" id="mtag">FIELD FROM ABOVE (STITCHED FROM THE DRONE)</span>
+      <div class="zoom"><button data-z="m,1.4">+</button><button data-z="m,0.71">&minus;</button><button data-z="m,0">fit</button></div></div>
+    <div id="pairs"></div>
+  </div>
+</main>
+<nav id="tabs"><button data-t="phone" class="on">Phone</button><button data-t="field" id="tfield">Field</button><button data-t="list">List</button></nav>
+<script>
+const $ = (s) => document.querySelector(s);
+const STATIC_LAST = 117;  // tripod still from 0000 through this frame: frame 0000's camera holds for all of them
+let marks = {}, marksRef = {}, drone = {}, markMode = null;  // null, "lockwood", "ref" or "air"
+let rightMode = "map", air = {}, airRep = {};
+const droneImgs = {}, droneCams = {};
+function inv3(m) {
+  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+  return [[A / det, -(b * i - c * h) / det, (b * f - c * e) / det],
+          [B / det, (a * i - c * g) / det, -(a * f - c * d) / det],
+          [C / det, -(a * h - b * g) / det, (a * e - b * d) / det]];
+}
+// world coordinates of the right pane: map pixels, or drone-frame pixels at this instant
+function fldToRight(X, Y) {
+  if (rightMode === "map") return fldToMap(X, Y);
+  const dc = droneCams[fr()]; if (!dc) return null;
+  const [u, v, w] = applyH(dc.H, X, Y); return w > 0 ? [u, v] : null;
+}
+function rightToFld(u, v) {
+  if (rightMode === "map") return mapToFld(u, v);
+  const dc = droneCams[fr()]; if (!dc) return null;
+  const [X, Y] = applyH(dc.Hi, u, v); return [X, Y];
+}
+function airs() { return (air[fr()] ||= []); }
+let carried = {};  // cameras carried between keyframes by image motion (phone_track run)
+function Hfor(k) { return (report[k] && report[k].H) || (+k <= STATIC_LAST && report["0000"] && report["0000"].H)
+  || (carried[k] && carried[k].H) || null; }
+let meta, clicks = {}, report = {}, frIdx = 0, sel = -1, showGrid = true, hoverFld = null;
+const imgs = {};
+const mapImg = new Image();
+const COLORS = ["#fcfdbf", "#fb8761", "#e8435a", "#b5367a", "#fec287", "#f1605d", "#de4968", "#9e2f7f"];
+
+function fr() { return meta.frames[frIdx]; }
+function pairs() { return (clicks[fr()] ||= []); }
+function mapToFld(u, v) { return [u / meta.px_per_yd + meta.xmin, meta.width - v / meta.px_per_yd]; }
+function fldToMap(X, Y) { return [(X - meta.xmin) * meta.px_per_yd, (meta.width - Y) * meta.px_per_yd]; }
+function applyH(H, x, y) {
+  const w = H[2][0] * x + H[2][1] * y + H[2][2];
+  return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w, w];
+}
+
+// A pan-and-zoom view onto one image. World units are that image's pixels.
+class View {
+  constructor(pane, canvas, kind) {
+    Object.assign(this, { pane, canvas, kind, s: 1, ox: 0, oy: 0, iw: 1, ih: 1, ptrs: new Map(), fitted: false });
+    canvas.addEventListener("pointerdown", (e) => this.down(e));
+    canvas.addEventListener("pointermove", (e) => this.move(e));
+    canvas.addEventListener("pointerup", (e) => this.up(e));
+    canvas.addEventListener("pointercancel", (e) => this.ptrs.delete(e.pointerId));
+    canvas.addEventListener("pointerleave", () => { if (kind === "m") { hoverFld = null; draw(); } });
+    canvas.addEventListener("wheel", (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect();
+      this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  }
+  size() {
+    const r = this.pane.getBoundingClientRect(), d = devicePixelRatio || 1;
+    this.cw = r.width; this.ch = r.height;
+    this.canvas.width = r.width * d; this.canvas.height = r.height * d;
+  }
+  fit() { this.s = Math.min(this.cw / this.iw, this.ch / this.ih); this.ox = (this.cw - this.iw * this.s) / 2;
+    this.oy = (this.ch - this.ih * this.s) / 2; }
+  toWorld(x, y) { return [(x - this.ox) / this.s, (y - this.oy) / this.s]; }
+  toScreen(u, v) { return [u * this.s + this.ox, v * this.s + this.oy]; }
+  zoomAt(x, y, k) { const [u, v] = this.toWorld(x, y); this.s *= k; this.ox = x - u * this.s; this.oy = y - v * this.s; draw(); }
+  local(e) { const r = this.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  hit(x, y) {
+    let best = -1, bd = 18;
+    pairs().forEach((p, i) => { const w = this.kind === "f" ? p.img : (p.fld && fldToRight(...p.fld));
+      if (!w) return; const [sx, sy] = this.toScreen(...w); const d = Math.hypot(sx - x, sy - y);
+      if (d < bd) { bd = d; best = i; } });
+    return best;
+  }
+  down(e) {
+    this.canvas.setPointerCapture(e.pointerId);
+    const [x, y] = this.local(e);
+    this.ptrs.set(e.pointerId, { x, y, x0: x, y0: y, drag: this.ptrs.size ? -1 : this.hit(x, y) });
+    if (this.ptrs.size === 2) { const [a, b] = [...this.ptrs.values()]; this.pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+  }
+  move(e) {
+    const [x, y] = this.local(e);
+    if (this.kind === "m" && !this.ptrs.size) { hoverFld = rightToFld(...this.toWorld(x, y)); draw(); }
+    const p = this.ptrs.get(e.pointerId); if (!p) return;
+    if (this.ptrs.size === 2) {
+      const [a, b] = [...this.ptrs.values()]; p.x = x; p.y = y;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      this.zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, d / this.pinch); this.pinch = d; return;
+    }
+    if (p.drag >= 0) {
+      sel = p.drag; const w = this.toWorld(x, y); const q = pairs()[p.drag];
+      if (this.kind === "f") q.img = w; else { const f = rightToFld(...w); if (f) q.fld = f; }
+      p.moved = true; draw(); return;
+    }
+    if (Math.hypot(x - p.x0, y - p.y0) > 6) p.pan = true;
+    if (p.pan) { this.ox += x - p.x; this.oy += y - p.y; draw(); }
+    p.x = x; p.y = y;
+  }
+  up(e) {
+    const p = this.ptrs.get(e.pointerId); this.ptrs.delete(e.pointerId); if (!p) return;
+    if (p.drag >= 0) { if (p.moved) save(); else { sel = p.drag; draw(); } return; }
+    if (p.pan || this.ptrs.size) return;
+    place(this.kind, this.toWorld(p.x0, p.y0));  // off the picture is allowed: a landmark just out of frame still constrains the fit
+  }
+}
+
+function place(kind, w) {
+  if (markMode === "air") {
+    if (kind === "m" && rightMode !== "drone") { $("#status").textContent = "air points need the drone frame: Show drone"; return; }
+    const ps = airs(), key = kind === "f" ? "phone" : "drone";
+    let i = ps.findIndex((p) => !p[key]); if (i < 0) { ps.push({}); i = ps.length - 1; }
+    ps[i][key] = w; saveAir();
+    if (mobile()) setTimeout(() => {
+      const next = ps[i].phone && ps[i].drone ? "phone" : (kind === "f" ? "field" : "phone");
+      tab(next);
+      // zoom the drone frame onto where the phone tap meets the turf; the player is within a few yards of it
+      const H = Hfor(fr()), dc = droneCams[fr()];
+      if (next === "field" && H && dc) {
+        const [X, Y] = applyH(inv3(H), ...w), [u, v, z] = applyH(dc.H, X, Y);
+        if (z > 0) { mv.fit(); mv.s *= 2.5; mv.ox = mv.cw / 2 - u * mv.s; mv.oy = mv.ch / 2 - v * mv.s; draw(); }
+      }
+    }, 250);
+    return;
+  }
+  if (markMode && kind === "f") { (markMode === "ref" ? marksRef : marks)[fr()] = w; saveMarks(); return; }
+  if (kind === "m" && !rightToFld(...w)) return;
+  const ps = pairs(), key = kind === "f" ? "img" : "fld", val = kind === "f" ? w : rightToFld(...w);
+  let i = ps.findIndex((p) => !p[key]);
+  if (i < 0) { ps.push({ img: null, fld: null }); i = ps.length - 1; }
+  ps[i][key] = val; sel = i; save();
+  if (mobile() && !markMode) setTimeout(() => tab(ps[i].img && ps[i].fld ? "phone" : (kind === "f" ? "field" : "phone")), 250);
+}
+
+const fv = new View($("#fpane"), $("#fc"), "f"), mv = new View($("#mpane"), $("#mc"), "m");
+
+function fieldLines() {
+  const W = meta.width, L = [];
+  for (let x = 0; x <= 100; x += 5) L.push([[x, 0], [x, W]]);
+  L.push([[-10, 0], [110, 0]], [[-10, W], [110, W]], [[-10, 0], [-10, W]], [[110, 0], [110, W]]);
+  for (let x = 1; x < 100; x++) if (x % 5) for (const h of meta.hash_y) L.push([[x, h - 1 / 3], [x, h + 1 / 3]]);
+  return L;
+}
+let LINES;
+
+function drawFrame() {
+  const c = fv.canvas, g = c.getContext("2d"), d = devicePixelRatio || 1;
+  g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = "#141418"; g.fillRect(0, 0, fv.cw, fv.ch);
+  const im = imgs[fr()];
+  if (im && im.complete) { g.drawImage(im, fv.ox, fv.oy, fv.iw * fv.s, fv.ih * fv.s); }
+  const H = Hfor(fr());
+  if (showGrid && H) {
+    g.strokeStyle = "rgba(251,135,97,0.85)"; g.lineWidth = 1.2; g.beginPath();
+    for (const [a, b] of LINES) {
+      const n = Math.max(2, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2)); let pen = false;
+      for (let i = 0; i <= n; i++) {
+        const t = i / n, [u, v, w] = applyH(H, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        if (w <= 0) { pen = false; continue; }
+        const [sx, sy] = fv.toScreen(u, v);
+        if (pen) g.lineTo(sx, sy); else g.moveTo(sx, sy); pen = true;
+      }
+    }
+    g.stroke();
+    if (hoverFld) { const [u, v, w] = applyH(H, ...hoverFld);
+      if (w > 0) { const [sx, sy] = fv.toScreen(u, v); cross(g, sx, sy, "#fcfdbf"); } }
+  }
+  pairs().forEach((p, i) => p.img && mark(g, ...fv.toScreen(...p.img), i));
+  airs().forEach((p, i) => p.phone && diamond(g, ...fv.toScreen(...p.phone), i));
+  const row = drone[fr()] || {};
+  for (const [who, col, label] of [["lockwood", "#fcfdbf", "drone"], ["ref", "#b9b9c6", "drone ref"]]) {
+    if (!H || !row[who]) continue;
+    for (const dl of row[who]) { const [u, v, w] = applyH(H, ...dl); if (w <= 0) continue;
+      const [sx, sy] = fv.toScreen(u, v); g.setLineDash([4, 4]); g.strokeStyle = col; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(sx, sy, 14, 0, 7); g.stroke(); g.setLineDash([]);
+      g.font = "600 11px -apple-system, system-ui"; g.fillStyle = col; g.fillText(label, sx + 16, sy + 4); }
+  }
+  for (const [store, col, label] of [[marks, "#fb8761", "LOCKWOOD"], [marksRef, "#e8e8f0", "REF"]]) {
+    const m = store[fr()]; if (!m) continue;
+    const [sx, sy] = fv.toScreen(...m); g.fillStyle = col; g.beginPath(); g.arc(sx, sy, 6, 0, 7); g.fill();
+    g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+    g.font = "700 12px -apple-system, system-ui"; g.fillStyle = col; g.fillText(label, sx + 10, sy - 8);
+  }
+}
+function saveMarks() { draw(); fetch("marks.json", { method: "POST", body: JSON.stringify(marks) });
+  fetch("marks_ref.json", { method: "POST", body: JSON.stringify(marksRef) }); }
+
+function drawMap() {
+  const c = mv.canvas, g = c.getContext("2d"), d = devicePixelRatio || 1;
+  g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = "#141418"; g.fillRect(0, 0, mv.cw, mv.ch);
+  g.imageSmoothingEnabled = mv.s < 2;
+  const im = rightMode === "map" ? mapImg : droneImgs[fr()];
+  if (im && im.complete && im.naturalWidth) g.drawImage(im, mv.ox, mv.oy, mv.iw * mv.s, mv.ih * mv.s);
+  pairs().forEach((p, i) => { const w = p.fld && fldToRight(...p.fld); if (w) mark(g, ...mv.toScreen(...w), i); });
+  if (rightMode === "drone") airs().forEach((p, i) => p.drone && diamond(g, ...mv.toScreen(...p.drone), i));
+}
+function diamond(g, x, y, i) {
+  g.beginPath(); g.moveTo(x, y - 8); g.lineTo(x + 8, y); g.lineTo(x, y + 8); g.lineTo(x - 8, y); g.closePath();
+  g.strokeStyle = "#000"; g.lineWidth = 3; g.stroke(); g.strokeStyle = "#7fd4ff"; g.lineWidth = 1.6; g.stroke();
+  g.font = "700 12px -apple-system, system-ui"; g.fillStyle = "#7fd4ff"; g.fillText("A" + (i + 1), x + 10, y - 8);
+}
+function saveAir() {
+  draw(); $("#status").textContent = "saving";
+  const body = JSON.stringify(Object.fromEntries(Object.entries(air).filter(([, v]) => v.length)));
+  fetch("air.json", { method: "POST", body }).then((r) => r.json()).then((r) => { airRep = r; $("#status").textContent = "saved"; draw(); });
+}
+
+function cross(g, x, y, col) {
+  g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath();
+  g.moveTo(x - 10, y); g.lineTo(x - 3, y); g.moveTo(x + 3, y); g.lineTo(x + 10, y);
+  g.moveTo(x, y - 10); g.lineTo(x, y - 3); g.moveTo(x, y + 3); g.lineTo(x, y + 10); g.stroke();
+}
+function mark(g, x, y, i) {
+  const col = COLORS[i % COLORS.length];
+  cross(g, x, y, "rgba(0,0,0,0.7)"); g.save(); g.translate(-1, -1); cross(g, x, y, col); g.restore();
+  g.beginPath(); g.arc(x, y, i === sel ? 9 : 6, 0, 7); g.strokeStyle = col; g.lineWidth = i === sel ? 2.2 : 1.2; g.stroke();
+  g.font = "600 12px -apple-system, system-ui"; g.fillStyle = "rgba(0,0,0,0.75)"; g.fillText(i + 1, x + 9, y - 7);
+  g.fillStyle = col; g.fillText(i + 1, x + 8, y - 8);
+}
+
+function drawPairs() {
+  const rep = report[fr()] || {}, ps = pairs();
+  let h = `<table><tr><th>#</th><th>Frame px</th><th>Field yd (X, Y)</th><th>Fit px</th><th>Hold-out yd</th></tr>`;
+  ps.forEach((p, i) => {
+    const px = rep.px ? rep.px[i] : null, lo = rep.loo_yd && rep.loo_yd.length ? rep.loo_yd[i] : null;
+    h += `<tr class="${i === sel ? "sel" : ""}" data-i="${i}"><td style="color:${COLORS[i % COLORS.length]}">${i + 1}</td>
+      <td class="${p.img ? "" : "need"}">${p.img ? p.img.map((v) => v.toFixed(0)).join(", ") : "tap the frame"}</td>
+      <td class="${p.fld ? "" : "need"}">${p.fld ? p.fld.map((v) => v.toFixed(1)).join(", ") : "tap the map"}</td>
+      <td class="${px > 6 ? "bad" : ""}">${px ?? ""}</td><td class="${lo > 1.5 ? "bad" : ""}">${lo ?? ""}</td></tr>`;
+  });
+  h += `</table>`;
+  const ar = airRep[fr()] || [];
+  if (airs().length) {
+    h += `<table style="margin-top:8px"><tr><th>Air</th><th>Phone px</th><th>Drone px</th><th>X, Y</th><th>Height</th><th>Rays miss by</th></tr>`;
+    airs().forEach((p, i) => { const r = ar[i] || {};
+      h += `<tr data-a="${i}"><td style="color:#7fd4ff">A${i + 1}</td>
+        <td class="${p.phone ? "" : "need"}">${p.phone ? p.phone.map((v) => v.toFixed(0)).join(", ") : "tap the phone frame"}</td>
+        <td class="${p.drone ? "" : "need"}">${p.drone ? p.drone.map((v) => v.toFixed(0)).join(", ") : "tap the drone frame"}</td>
+        <td>${r.xyz ? r.xyz[0].toFixed(1) + ", " + r.xyz[1].toFixed(1) : ""}</td>
+        <td>${r.xyz ? (r.xyz[2] * 3).toFixed(1) + " ft" : ""}</td>
+        <td class="${r.miss_yd > 0.5 ? "bad" : ""}">${r.miss_yd != null ? (r.miss_yd * 36).toFixed(0) + " in" : ""}</td></tr>`; });
+    h += `</table>`;
+  }
+  h += `<div class="hint" style="margin-top:6px">Air point: tap the same thing (a helmet, the ball) on the phone frame and on the drone frame; both lines of sight meet at its 3D position. "Rays miss by" is how close they pass, the check on the pair.</div>`;
+  h += `<div class="hint" style="margin-top:6px">Tap a landmark on the frame, then the same landmark on the map (either order).
+    Drag a mark to adjust. Four pairs lock the frame; five or more give each a hold-out check, in yards, from the others.
+    Best landmarks: where yard lines meet a sideline or a hash, number corners, logo tips.</div>`;
+  $("#pairs").innerHTML = h;
+  $("#pairs").querySelectorAll("tr[data-i]").forEach((tr) => tr.onclick = () => { sel = +tr.dataset.i; draw(); });
+}
+
+function drawKeys() {
+  const ks = Object.keys(clicks).filter((k) => clicks[k].length).sort();
+  $("#keys").innerHTML = ks.map((k) => `<button class="${report[k] && report[k].H ? "good" : ""}" data-k="${k}">${k}
+    &middot; ${clicks[k].filter((p) => p.img && p.fld).length}</button>`).join("");
+  $("#keys").querySelectorAll("button").forEach((b) => b.onclick = () => go(meta.frames.indexOf(b.dataset.k)));
+}
+
+function draw() { drawFrame(); drawMap(); drawPairs(); drawKeys(); }
+
+let saveT;
+function save() {
+  draw(); $("#status").textContent = "saving";
+  clearTimeout(saveT);
+  saveT = setTimeout(async () => {
+    const r = await fetch("clicks.json", { method: "POST", body: JSON.stringify(Object.fromEntries(Object.entries(clicks).filter(([, v]) => v.length))) });
+    report = await r.json(); $("#status").textContent = "saved"; draw();
+  }, 250);
+}
+
+function loadFrame(k) {
+  if (imgs[k]) return imgs[k];
+  const im = new Image(); im.src = "frame/" + k; im.onload = () => {
+    if (k === fr()) { fv.iw = im.naturalWidth; fv.ih = im.naturalHeight; if (!fv.fitted) { fv.fit(); fv.fitted = true; } draw(); } };
+  return (imgs[k] = im);
+}
+
+async function loadRight(refit) {
+  const k = fr();
+  if (rightMode === "map") { if (!mapImg.naturalWidth) return; mv.iw = mapImg.naturalWidth; mv.ih = mapImg.naturalHeight; if (refit) mv.fit(); draw(); return; }
+  if (!droneCams[k]) { const dc = await (await fetch("drone_cam/" + k)).json(); dc.Hi = inv3(dc.H); droneCams[k] = dc; }
+  if (!droneImgs[k]) { const im = new Image(); im.src = "drone_frame/" + k; droneImgs[k] = im;
+    await new Promise((r) => { im.onload = r; im.onerror = r; }); }
+  const im = droneImgs[k];
+  if (mv.iw !== im.naturalWidth || refit) { mv.iw = im.naturalWidth; mv.ih = im.naturalHeight; mv.fit(); }
+  if (k === fr()) { $("#mtag").textContent = "DRONE AT THE SAME INSTANT (REEL FRAME " + String(droneCams[k].reel).padStart(4, "0") + ")"; draw(); }
+}
+
+function go(i) {
+  frIdx = Math.max(0, Math.min(meta.frames.length - 1, i)); sel = -1;
+  $("#slider").value = frIdx; $("#fr").textContent = "frame " + fr() + (+fr() > STATIC_LAST && !(report[fr()] && report[fr()].H) && carried[fr()] ? " (carried " + carried[fr()].source + ")" : "");
+  loadFrame(fr()); for (const d of [-2, -1, 1, 2]) { const j = frIdx + d; if (meta.frames[j]) loadFrame(meta.frames[j]); }
+  loadRight(false);
+  draw();
+}
+
+$("#slider").oninput = (e) => go(+e.target.value);
+$("#prev").onclick = () => go(frIdx - 1);
+$("#next").onclick = () => go(frIdx + 1);
+$("#grid").onclick = (e) => { showGrid = !showGrid; e.target.classList.toggle("on", showGrid); draw(); };
+function setMode(m) { markMode = markMode === m ? null : m;
+  $("#lock").classList.toggle("on", markMode === "lockwood"); $("#ref").classList.toggle("on", markMode === "ref");
+  $("#air").classList.toggle("on", markMode === "air"); }
+$("#air").onclick = () => { setMode("air");
+  if (markMode === "air" && rightMode !== "drone") $("#view").click(); };
+$("#view").onclick = (e) => { rightMode = rightMode === "map" ? "drone" : "map"; e.target.classList.toggle("on", rightMode === "drone");
+  $("#mtag").textContent = rightMode === "map" ? "FIELD FROM ABOVE (STITCHED FROM THE DRONE)" : "DRONE AT THE SAME INSTANT";
+  loadRight(true); if (mobile()) tab(document.body.classList.contains("tab-phone") ? "phone" : "field"); };
+$("#lock").onclick = () => setMode("lockwood");
+$("#ref").onclick = () => setMode("ref");
+$("#del").onclick = () => { const st = markMode === "ref" ? marksRef : marks;
+  if (markMode === "air") { airs().pop(); saveAir(); return; }
+  if (markMode && st[fr()]) { delete st[fr()]; saveMarks(); return; } if (sel >= 0) { pairs().splice(sel, 1); sel = -1; save(); } };
+$("#carry").onclick = () => {
+  // Field points from the nearest keyframe with pairs; only the frame taps are left to do.
+  const ks = Object.keys(clicks).filter((k) => k !== fr() && clicks[k].some((p) => p.fld));
+  if (!ks.length) return;
+  const near = ks.reduce((a, b) => Math.abs(+b - +fr()) < Math.abs(+a - +fr()) ? b : a);
+  const have = pairs();
+  for (const p of clicks[near]) if (p.fld && !have.some((q) => q.fld && q.fld[0] === p.fld[0] && q.fld[1] === p.fld[1]))
+    have.push({ img: null, fld: [...p.fld] });
+  save();
+};
+document.querySelectorAll(".zoom button").forEach((b) => b.onclick = () => {
+  const [w, k] = b.dataset.z.split(","), v = w === "f" ? fv : mv;
+  if (+k === 0) { v.fit(); draw(); } else v.zoomAt(v.cw / 2, v.ch / 2, +k);
+});
+addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") go(frIdx - (e.shiftKey ? 10 : 1));
+  if (e.key === "ArrowRight") go(frIdx + (e.shiftKey ? 10 : 1));
+  if ((e.key === "Backspace" || e.key === "Delete") && sel >= 0) { pairs().splice(sel, 1); sel = -1; save(); }
+});
+// The panes change size whenever the header wraps or the pair list grows, not only on window resize;
+// the canvas bitmap must follow its box or marks are drawn away from where they were tapped.
+for (const v of [fv, mv]) new ResizeObserver(() => {
+  const r = v.pane.getBoundingClientRect(); if (!r.width || !r.height) return;
+  const fresh = !v.cw || !(v.s > 0) || !isFinite(v.s);
+  const w = fresh ? null : v.toWorld(v.cw / 2, v.ch / 2);
+  v.size();
+  if (fresh || !w) v.fit(); else { v.ox = v.cw / 2 - w[0] * v.s; v.oy = v.ch / 2 - w[1] * v.s; }
+  if (meta) draw();
+}).observe(v.pane);
+
+// Phone layout: tabs, and in air mode each tap hands over to the other view for its partner tap.
+const mobile = () => matchMedia("(max-width: 800px)").matches;
+function tab(t) {
+  document.body.classList.remove("tab-phone", "tab-field", "tab-list"); document.body.classList.add("tab-" + t);
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+  $("#tfield").textContent = rightMode === "drone" ? "Drone" : "Map";
+}
+document.body.classList.add("tab-phone");
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => tab(b.dataset.t));
+
+(async () => {
+  meta = await (await fetch("meta.json")).json();
+  clicks = await (await fetch("clicks.json")).json();
+  marks = await (await fetch("marks.json")).json();
+  marksRef = await (await fetch("marks_ref.json")).json();
+  air = await (await fetch("air.json")).json();
+  if (Object.keys(air).length) airRep = await (await fetch("air.json", { method: "POST", body: JSON.stringify(air) })).json();
+  drone = await (await fetch("drone.json")).json();
+  carried = await (await fetch("camera.json")).json();
+  LINES = fieldLines();
+  $("#slider").max = meta.frames.length - 1;
+  fv.size(); mv.size();
+  mapImg.onload = () => { mv.iw = mapImg.naturalWidth; mv.ih = mapImg.naturalHeight; mv.fit(); draw(); };
+  mapImg.src = "map.png";
+  const r = await fetch("clicks.json", { method: "POST", body: JSON.stringify(clicks) }); report = await r.json();
+  go(0);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+[project]
+name = "fieldscan"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "scipy>=1.18.1",
+    "ultralytics>=8.4.216",
+]

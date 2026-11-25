@@ -5,3 +5,5 @@ __pycache__/
 
 # private call prep, not for a public repo
 docs/handoff.md
+docs/call_plan.md
+talking-points.md

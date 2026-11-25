@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Play 92 in 3D</title>
+<style>
+  :root { --bg:#08080a; --panel:#000; --frame:#2e2e36; --ink:#eceae7; --muted:#9a968f; --hot:#ff7f3b; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:13px/1.35 -apple-system, "SF Pro Text", system-ui, sans-serif; overflow:hidden; }
+  #c { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  .bar { position:fixed; left:0; right:0; background:rgba(8,8,10,.9); padding:10px 16px; display:flex; gap:8px;
+    align-items:center; flex-wrap:wrap; }
+  #top { top:0; border-bottom:1px solid var(--frame); }
+  #bottom { bottom:0; border-top:1px solid var(--frame); padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+  h1 { font-size:17px; font-weight:700; margin:0 4px 0 0; }
+  .sub { color:var(--muted); font-size:11px; font-weight:500; letter-spacing:.06em; margin-right:10px; }
+  button { background:var(--panel); color:var(--muted); border:1px solid var(--frame); border-radius:4px; padding:6px 10px;
+    font:600 11px -apple-system, system-ui, sans-serif; letter-spacing:.07em; text-transform:uppercase; cursor:pointer; }
+  button.on { color:var(--ink); border-color:var(--hot); }
+  input[type=range] { flex:1; min-width:120px; accent-color:var(--hot); }
+  #info { font-variant-numeric:tabular-nums; color:var(--muted); font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+  #legend { position:fixed; right:16px; top:60px; background:var(--panel); border:1px solid var(--frame); padding:10px 12px;
+    font-size:10.5px; font-weight:600; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); max-width:250px; cursor:pointer; }
+  #legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:8px; vertical-align:-1px; }
+  #legend i.ring { background:none !important; border:2px solid var(--muted); width:5px; height:5px; }
+  #legend div { margin:3px 0; }
+  #legend p { text-transform:none; letter-spacing:0; font-weight:400; font-size:11.5px; margin:8px 0 0; line-height:1.4; }
+  #legend.min div:not(:first-child), #legend.min p { display:none; }
+  #fade { display:none; align-items:center; gap:6px; color:var(--muted); font-size:11px; font-weight:600; letter-spacing:.07em; }
+  #fade input { width:110px; flex:none; }
+  @media (max-width:700px) { h1, .sub { display:none; } #legend { top:auto; bottom:110px; right:8px; } button { padding:8px 10px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="bar" id="top">
+  <h1>PLAY 92</h1><span class="sub">TWO CAMERAS, ONE FIELD</span>
+  <button data-view="orbit" class="on">Orbit</button>
+  <button data-view="phone">Phone view</button>
+  <button data-view="drone">Drone view</button>
+  <button data-view="top">Top</button>
+  <button id="rays">Sight lines</button>
+  <button data-shot="snap">Fig: snap 3D</button>
+  <button data-shot="offense">Fig: offense side</button>
+  <button data-shot="sprint">Fig: sprint</button>
+  <button id="video" class="on">Video</button>
+  <label id="fade">VIDEO <input type="range" id="alpha" min="0" max="1" step="0.05" value="1"></label>
+</div>
+<div id="legend">
+  <div><i style="background:#ff7f3b"></i>Offense</div>
+  <div><i style="background:#a9097a"></i>Defense</div>
+  <div><i style="background:#9a968f"></i>Officials</div>
+  <div><i style="background:#eceae7"></i>Helmet measured by two cameras</div>
+  <div><i class="ring"></i>Out of the drone's view</div>
+  <div>Trail color = speed</div>
+  <p>Ground points: drone tracking, corrected by the phone wherever it sees the player. Unmeasured helmets sit at an estimated height.</p>
+</div>
+<div class="bar" id="bottom">
+  <button id="play">Play</button>
+  <button id="speed">1x</button>
+  <input type="range" id="slider" min="0" max="175" value="0">
+  <span id="info"></span>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);  // field coordinates: X along the field, Y across, Z up, yards
+
+const HELMET_Z = 1.6;     // median of the hand-triangulated helmets at the snap
+const PHONE_DEPTH = 14, DRONE_DEPTH = 7;  // yards from each camera to its picture plane in orbit view
+const SPEED_MAX = 24;     // mph at the top of the trail ramp, as in the reel
+const FONT = '-apple-system, "SF Pro Display", system-ui, sans-serif';
+
+const S = await fetch('/scene.json').then(r => r.json());
+const KEYS = Object.keys(S.frames).sort();
+const W = S.field_width;
+const magma = t => { const c = S.magma[Math.round(Math.min(1, Math.max(0, t)) * 255)]; return new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace); };
+const css = c => '#' + c.getHexString(THREE.SRGBColorSpace);
+const TEAM = { O: magma(0.80), D: magma(0.45), R: new THREE.Color(0x9a968f) };
+const NAMED = { 'A Lockwood': magma(0.97), 'Payne': magma(0.90) };
+const INK = new THREE.Color(0xeceae7), MUTED = new THREE.Color(0x9a968f);
+const LW = S.players.findIndex(p => p.name === 'A Lockwood');
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x08080a);
+
+const cam = new THREE.PerspectiveCamera(45, 1, 0.3, 2000);
+const controls = new OrbitControls(cam, canvas);
+controls.enableDamping = true;
+
+// field: the reel's top-down panel laid on the ground
+{
+  const PPY = 20, X0 = -14, X1 = 114, Y0 = -8, Y1 = W + 8;
+  const c = document.createElement('canvas'); c.width = (X1 - X0) * PPY; c.height = Math.round((Y1 - Y0) * PPY);
+  const g = c.getContext('2d');
+  const px = (x, y) => [(x - X0) * PPY, (Y1 - y) * PPY];
+  g.fillStyle = '#08080a'; g.fillRect(0, 0, c.width, c.height);
+  let [a, b] = px(-10, W); g.fillStyle = '#000'; g.fillRect(a, b, 120 * PPY, W * PPY);
+  g.fillStyle = css(magma(0.6)); g.globalAlpha = 0.12;
+  [a, b] = px(-10, W); g.fillRect(a, b, 10 * PPY, W * PPY);
+  [a, b] = px(100, W); g.fillRect(a, b, 10 * PPY, W * PPY);
+  g.globalAlpha = 1;
+  g.strokeStyle = 'rgba(236,234,231,0.2)';
+  const seg = (x0, y0, x1, y1, w) => { g.lineWidth = w; g.beginPath(); g.moveTo(...px(x0, y0)); g.lineTo(...px(x1, y1)); g.stroke(); };
+  for (let x = 0; x <= 100; x += 5) seg(x, 0, x, W, x % 10 ? 2 : 4);
+  seg(-10, 0, 110, 0, 4); seg(-10, W, 110, W, 4); seg(-10, 0, -10, W, 4); seg(110, 0, 110, W, 4);
+  for (let x = 1; x < 100; x++) if (x % 5) for (const hy of S.hash_y) seg(x, hy - 0.5, x, hy + 0.5, 2);
+  g.fillStyle = 'rgba(154,150,143,0.43)'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `600 ${2.4 * PPY}px ${FONT}`;
+  for (let x = 10; x < 100; x += 10) for (const y of [6, W - 6]) {
+    const [u, v] = px(x, y); g.save(); g.translate(u, v); g.rotate(y < W / 2 ? 0 : Math.PI);
+    g.fillText(String(x <= 50 ? x : 100 - x), 0, 0); g.restore();
+  }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(X1 - X0, Y1 - Y0), new THREE.MeshBasicMaterial({ map: tex }));
+  m.position.set((X0 + X1) / 2, (Y0 + Y1) / 2, 0); scene.add(m);
+}
+
+function label(text, color, size = 34, weight = 700) {
+  const c = document.createElement('canvas'); const g = c.getContext('2d');
+  g.font = `${weight} ${size}px ${FONT}`;
+  c.width = Math.max(8, Math.ceil(g.measureText(text).width) + 16); c.height = size + 16;
+  g.font = `${weight} ${size}px ${FONT}`; g.fillStyle = color; g.textBaseline = 'middle';
+  g.shadowColor = 'rgba(0,0,0,.9)'; g.shadowBlur = 8; g.fillText(text, 8, c.height / 2);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }));
+  s.center.set(0, 0.5); s.renderOrder = 10;
+  s.userData.aspect = c.width / c.height; return s;
+}
+const sprites = [];
+function addLabel(s, px) { s.userData.px = px; sprites.push(s); return s; }
+
+// players: a ring on the ground at the corrected ground point, a stick up to the helmet
+const ringGeo = new THREE.RingGeometry(0.42, 0.6, 40), outerGeo = new THREE.RingGeometry(0.82, 0.94, 48);
+const discGeo = new THREE.CircleGeometry(0.42, 40);
+const players = S.players.map(p => {
+  const col = NAMED[p.name] || TEAM[p.team] || INK;
+  const g = new THREE.Group();
+  const flat = new THREE.MeshBasicMaterial({ color: col, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  const disc = new THREE.Mesh(discGeo, flat); disc.position.z = 0.03;
+  const ring = new THREE.Mesh(ringGeo, flat); ring.position.z = 0.03;
+  const outer = new THREE.Mesh(outerGeo, flat); outer.position.z = 0.03; outer.visible = !!NAMED[p.name];
+  // transparent like the video backdrop, so draw order (backdrop first) decides what is on top
+  const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1, 8), new THREE.MeshBasicMaterial({ color: col, transparent: true }));
+  const headMat = new THREE.MeshBasicMaterial({ color: col, transparent: true });
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 14), headMat);
+  g.add(disc, ring, outer, stick, head); scene.add(g);
+  const name = p.name ? addLabel(label(p.name.replace(/^A /, '').toUpperCase(), css(col)), 15) : null;
+  if (name) scene.add(name);
+  const meas = addLabel(label(' ', '#eceae7', 26, 600), 12); scene.add(meas);
+  return { g, disc, flat, stick, head, headMat, col, name, meas, measText: '' };
+});
+
+// Lockwood's trail, colored by speed like the reel, drawn up to the current frame
+const trail = (() => {
+  const pts = [], cols = [];
+  for (let j = 1; j < KEYS.length; j++) {
+    const a = S.frames[KEYS[j - 1]].players[LW], b = S.frames[KEYS[j]].players[LW];
+    const c = b ? magma(0.3 + 0.67 * Math.min(1, b[4] / SPEED_MAX)) : INK;
+    if (!a || !b) { pts.push(0, 0, -1, 0, 0, -1); } else pts.push(a[0], a[1], 0.05, b[0], b[1], 0.05);
+    cols.push(c.r, c.g, c.b, c.r, c.g, c.b);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
+  scene.add(l); return l;
+})();
+
+// measured helmets per frame, keyed by player
+const measured = {};
+for (const [fr, rows] of Object.entries(S.air || {})) rows.forEach(r => {
+  if (r.xyz && r.player !== undefined) (measured[fr] ||= {})[r.player] = r;
+});
+
+// cameras: frustum lines plus the live picture on a plane in front of the lens
+const loader = new THREE.TextureLoader();
+const texCache = new Map();
+function tex(url) {
+  if (!texCache.has(url)) { const t = loader.load(url); t.colorSpace = THREE.SRGBColorSpace; texCache.set(url, t); }
+  return texCache.get(url);
+}
+function camRig(name) {
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(16 * 3), 3));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: MUTED, transparent: true, opacity: 0.7 }));
+  const qg = new THREE.BufferGeometry();
+  qg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+  qg.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 1, 0, 0, 0], 2));
+  qg.setIndex([0, 2, 1, 0, 3, 2]);
+  const quad = new THREE.Mesh(qg, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true }));
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), new THREE.MeshBasicMaterial({ color: INK }));
+  const tag = addLabel(label(name, '#9a968f', 30, 600), 13);
+  scene.add(lines, quad, dot, tag);
+  const rays = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.35 }));
+  scene.add(rays);
+  return { lines, quad, dot, rays, tag };
+}
+const rigs = { phone: camRig('PHONE'), drone: camRig('DRONE') };
+
+function pixToWorld(c, u, v, d) {
+  const R = c.R, x = (u - c.cx) / c.f * d, y = (v - c.cy) / c.f * d, z = d;
+  return [c.C[0] + R[0][0] * x + R[1][0] * y + R[2][0] * z,
+          c.C[1] + R[0][1] * x + R[1][1] * y + R[2][1] * z,
+          c.C[2] + R[0][2] * x + R[1][2] * y + R[2][2] * z];
+}
+function placeRig(rig, c, depth, url) {
+  const corners = [[0, 0], [c.w, 0], [c.w, c.h], [0, c.h]].map(([u, v]) => pixToWorld(c, u, v, depth));
+  const p = rig.lines.geometry.attributes.position;
+  corners.forEach((q, i) => { p.setXYZ(2 * i, ...c.C); p.setXYZ(2 * i + 1, ...q); const r = corners[(i + 1) % 4]; p.setXYZ(8 + 2 * i, ...q); p.setXYZ(9 + 2 * i, ...r); });
+  p.needsUpdate = true; rig.lines.geometry.computeBoundingSphere();
+  const qp = rig.quad.geometry.attributes.position;
+  corners.forEach((q, i) => qp.setXYZ(i, ...q)); qp.needsUpdate = true; rig.quad.geometry.computeBoundingSphere();
+  rig.quad.material.map = tex(url); rig.quad.material.needsUpdate = true;
+  rig.dot.position.set(...c.C); rig.tag.position.set(c.C[0], c.C[1], c.C[2] + 1.2);
+}
+
+let showRays = false, showVideo = true, view = 'orbit', frame = 0;
+const Y_UP = new THREE.Vector3(0, 1, 0);
+function setFrame(j) {
+  frame = j;
+  const k = KEYS[j], F = S.frames[k], M = measured[k] || {};
+  F.players.forEach((p, i) => {
+    const P = players[i];
+    P.g.visible = !!p; if (P.name) P.name.visible = !!p;
+    P.meas.visible = false;
+    if (!p) return;
+    P.g.position.set(p[0], p[1], 0);
+    const seen = p[2];
+    P.disc.visible = !!seen;          // out of the drone's view: ring only, as the reel's outline dots
+    P.flat.opacity = seen ? 1 : 0.55;
+    const m = M[i];
+    const hx = m ? m.xyz[0] - p[0] : 0, hy = m ? m.xyz[1] - p[1] : 0, hz = m ? m.xyz[2] : HELMET_Z;
+    P.head.position.set(hx, hy, hz);
+    P.headMat.color.copy(m ? INK : P.col);
+    const top = new THREE.Vector3(hx, hy, hz - 0.17);
+    P.stick.scale.set(1, top.length(), 1);
+    P.stick.position.copy(top).multiplyScalar(0.5);
+    P.stick.quaternion.setFromUnitVectors(Y_UP, top.clone().normalize());
+    if (P.name) P.name.position.set(p[0] + hx, p[1] + hy, hz + 0.5);
+    if (m) {
+      const t = `${(m.xyz[2] * 3).toFixed(1)} FT`;
+      if (t !== P.measText) { const n = label(t, '#eceae7', 26, 600); P.meas.material.map = n.material.map; P.meas.userData.aspect = n.userData.aspect; P.measText = t; }
+      P.meas.visible = true; P.meas.position.set(p[0] + hx, p[1] + hy, hz + (P.name ? 0.95 : 0.5));
+    }
+  });
+  trail.geometry.setDrawRange(0, Math.max(0, 2 * j));
+  placeRig(rigs.phone, F.phone, view === 'phone' ? 1 : PHONE_DEPTH, `/frame/${k}`);
+  placeRig(rigs.drone, F.drone, view === 'drone' ? 1 : DRONE_DEPTH, `/drone_frame/${k}`);
+  for (const [name, rig] of Object.entries(rigs)) {
+    const pts = [];
+    if (showRays) {
+      const C = F[name].C;
+      for (const r of Object.values(M)) pts.push(...C, ...r.xyz);
+      const lw = F.players[LW];
+      if (lw && !M[LW]) pts.push(...C, lw[0], lw[1], HELMET_Z);
+    }
+    rig.rays.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    rig.rays.visible = showRays;
+  }
+  if (view === 'phone' || view === 'drone') snapTo(view, false);
+  document.getElementById('slider').value = j;
+  const lw = F.players[LW];
+  const t = (F.drone.reel - 672) / 30;
+  document.getElementById('info').textContent =
+    `${Math.abs(t).toFixed(1)} s ${t >= 0 ? 'after' : 'before'} the snap · phone ${k} · drone ${F.drone.reel}` +
+    (lw ? ` · Lockwood ${lw[4].toFixed(1)} mph` : '');
+}
+
+// labels keep a constant size on screen
+function sizeSprites() {
+  const hpx = renderer.domElement.height / renderer.getPixelRatio();
+  const tan = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+  for (const s of sprites) {
+    if (!s.visible) continue;
+    const d = cam.position.distanceTo(s.position);
+    const h = (s.userData.px * 1.5) * 2 * d * tan / hpx;
+    s.scale.set(h * s.userData.aspect, h, 1);
+  }
+}
+
+// views: orbit, top, or standing exactly where a real camera stood with its lens
+function aspect() { return renderer.domElement.width / renderer.domElement.height; }
+function camPose(c) {
+  const R = c.R;
+  const fwd = new THREE.Vector3(...R[2]), down = new THREE.Vector3(...R[1]);
+  const pos = new THREE.Vector3(...c.C);
+  const m = new THREE.Matrix4().lookAt(pos, pos.clone().add(fwd), down.clone().negate());
+  const q = new THREE.Quaternion().setFromRotationMatrix(m);
+  const a = aspect(), ia = c.w / c.h;
+  const fov = a > ia ? 2 * Math.atan(c.h / 2 / c.f) : 2 * Math.atan(c.w / 2 / c.f / a);
+  return { pos, q, fov: THREE.MathUtils.radToDeg(fov) };
+}
+function poseLooking(pos, target, up = [0, 0, 1], fov = 45) {
+  const m = new THREE.Matrix4().lookAt(new THREE.Vector3(...pos), new THREE.Vector3(...target), new THREE.Vector3(...up));
+  return { pos: new THREE.Vector3(...pos), q: new THREE.Quaternion().setFromRotationMatrix(m), fov };
+}
+let tween = null;
+function snapTo(v, animate = true) {
+  const F = S.frames[KEYS[frame]];
+  const to = (v === 'phone' || v === 'drone') ? camPose(F[v])
+    : v === 'top' ? poseLooking([52, W / 2 - 1, 80], [52, W / 2, 0], [-1, 0, 0])
+    : poseLooking([36, -8, 24], [58, 26, 1]);
+  if (!animate) { cam.position.copy(to.pos); cam.quaternion.copy(to.q); cam.fov = to.fov; cam.updateProjectionMatrix(); return; }
+  tween = { t0: performance.now(), from: { pos: cam.position.clone(), q: cam.quaternion.clone(), fov: cam.fov }, to, v };
+}
+function setView(v) {
+  view = v;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  const inCam = v === 'phone' || v === 'drone';
+  controls.enabled = false;
+  document.getElementById('fade').style.display = inCam ? 'flex' : 'none';
+  for (const [name, rig] of Object.entries(rigs)) {
+    const own = inCam && name === v;
+    rig.lines.visible = rig.dot.visible = rig.tag.visible = !own;
+    rig.quad.visible = showVideo && (!inCam || own);
+    // the picture becomes the backdrop: drawn first, never hiding the 3D players
+    rig.quad.material.depthTest = !own; rig.quad.material.depthWrite = !own; rig.quad.renderOrder = own ? -1 : 0;
+    rig.quad.material.opacity = own ? +document.getElementById('alpha').value : 1;
+  }
+  setFrame(frame);
+  snapTo(v, true);
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+// the camera angles the figures were captured from (scripts/figures_3d.py); orbit from there
+const SHOTS = {
+  snap: { frame: 0, rays: true, pos: [48, -20, 25], target: [64, 37, 5], fov: 48 },
+  offense: { frame: 0, rays: true, pos: [40, -4, 20], target: [59, 26, 1], fov: 45 },
+  sprint: { frame: 160, rays: false, pos: [62, 30, 11], target: [44, 46, 1], fov: 45 },
+};
+document.querySelectorAll('[data-shot]').forEach(b => b.onclick = () => {
+  const s = SHOTS[b.dataset.shot];
+  playing = false; document.getElementById('play').textContent = 'Play'; document.getElementById('play').classList.remove('on');
+  showRays = s.rays; document.getElementById('rays').classList.toggle('on', s.rays);
+  setView('orbit'); setFrame(s.frame);
+  tween = { t0: performance.now(), from: { pos: cam.position.clone(), q: cam.quaternion.clone(), fov: cam.fov },
+            to: poseLooking(s.pos, s.target, [0, 0, 1], s.fov), v: 'shot', target: s.target };
+});
+document.getElementById('alpha').oninput = e => { if (rigs[view]) rigs[view].quad.material.opacity = +e.target.value; };
+document.getElementById('rays').onclick = e => { showRays = !showRays; e.target.classList.toggle('on', showRays); setFrame(frame); };
+document.getElementById('video').onclick = e => { showVideo = !showVideo; e.target.classList.toggle('on', showVideo); setView(view); };
+canvas.addEventListener('pointerdown', () => { if (view === 'phone' || view === 'drone') setView('orbit'); });
+
+// playback at the phone's 30 frames per second, textures warmed a few frames ahead
+let playing = false, speed = 1, last = 0, acc = 0;
+const SPEEDS = [1, 0.5, 0.25];
+document.getElementById('play').onclick = e => { playing = !playing; e.target.textContent = playing ? 'Pause' : 'Play'; e.target.classList.toggle('on', playing); };
+document.getElementById('speed').onclick = e => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; e.target.textContent = speed + 'x'; };
+document.getElementById('slider').oninput = e => setFrame(+e.target.value);
+function warm(j) { for (let d = 1; d <= 8; d++) { const k = KEYS[(j + d) % KEYS.length]; tex(`/frame/${k}`); tex(`/drone_frame/${k}`); } }
+
+function resize(w = innerWidth, h = innerHeight) {
+  renderer.setSize(w, h, false);
+  cam.aspect = w / h; cam.updateProjectionMatrix();
+  if (view === 'phone' || view === 'drone') snapTo(view, false);
+}
+addEventListener('resize', () => resize());
+resize();
+setView('orbit');
+snapTo('orbit', false); tween = null;
+controls.target.set(58, 26, 1); controls.enabled = true;
+
+renderer.setAnimationLoop(now => {
+  if (playing) {
+    acc += Math.min(now - (last || now), 100) * speed;
+    while (acc >= 1000 / 30) { acc -= 1000 / 30; setFrame((frame + 1) % KEYS.length); warm(frame); }
+  }
+  last = now;
+  if (tween) {
+    const a = Math.min(1, (now - tween.t0) / 900), e = a < 0.5 ? 2 * a * a : 1 - (-2 * a + 2) ** 2 / 2;
+    cam.position.lerpVectors(tween.from.pos, tween.to.pos, e);
+    cam.quaternion.slerpQuaternions(tween.from.q, tween.to.q, e);
+    cam.fov = tween.from.fov + (tween.to.fov - tween.from.fov) * e; cam.updateProjectionMatrix();
+    if (a === 1) {
+      const v = tween.v, shotTarget = tween.target; tween = null;
+      if (v === 'shot') { controls.target.set(...shotTarget); controls.enabled = true; }
+      else if (v === 'orbit' || v === 'top') {
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+        const t = -cam.position.z / fwd.z;
+        controls.target.copy(cam.position).addScaledVector(fwd, t > 0 ? t : 40);
+        controls.enabled = true;
+      }
+    }
+  } else if (controls.enabled) controls.update();
+  sizeSprites();
+  renderer.render(scene, cam);
+});
+
+// figure capture: render one view at a set size and hand the pixels to the server (data/figures/9_3d)
+async function texReady(urls) {
+  for (let i = 0; i < 200; i++) {
+    if (urls.every(u => { const t = tex(u); return t.image && t.image.complete && t.image.naturalWidth; })) return;
+    await new Promise(r => setTimeout(r, 50));
+  }
+}
+window.fig = {
+  S, KEYS,
+  stopLoop: () => renderer.setAnimationLoop(null),
+  size: (w, h, ratio = 2) => { renderer.setPixelRatio(ratio); resize(w, h); },
+  frame: j => { setFrame(j); return texReady([`/frame/${KEYS[j]}`, `/drone_frame/${KEYS[j]}`]); },
+  view: v => { setView(v); tween = null; snapTo(v, false); controls.enabled = false; },
+  rays: on => { showRays = on; setFrame(frame); },
+  alpha: a => { document.getElementById('alpha').value = a; if (rigs[view]) rigs[view].quad.material.opacity = a; },
+  place: (pos, target, fov = 45) => { tween = null; controls.enabled = false; const p = poseLooking(pos, target, [0, 0, 1], fov); cam.position.copy(p.pos); cam.quaternion.copy(p.q); cam.fov = fov; cam.updateProjectionMatrix(); },
+  save: async name => {
+    sizeSprites(); renderer.render(scene, cam);
+    await fetch('/figure/' + name, { method: 'POST', body: canvas.toDataURL('image/png') });
+  },
+};
+warm(0);
+const leg = document.getElementById('legend');
+if (innerWidth < 700) leg.classList.add('min');
+leg.onclick = () => leg.classList.toggle('min');
+</script>
+</body>
+</html>
