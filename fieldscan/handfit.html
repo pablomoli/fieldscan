@@ -322,7 +322,7 @@ function mark(g, x, y, i) {
 
 function drawPairs() {
   const rep = report[fr()] || {}, ps = pairs();
-  let h = `<table><tr><th>#</th><th>Frame px</th><th>Field yd (X, Y)</th><th>Fit px</th><th>Hold-out yd</th></tr>`;
+  let h = `<table><tr><th>#</th><th>Frame px</th><th>Field ${meta.unit || "yd"} (X, Y)</th><th>Fit px</th><th>Hold-out ${meta.unit || "yd"}</th></tr>`;
   ps.forEach((p, i) => {
     const px = rep.px ? rep.px[i] : null, lo = rep.loo_yd && rep.loo_yd.length ? rep.loo_yd[i] : null;
     h += `<tr class="${i === sel ? "sel" : ""}" data-i="${i}"><td style="color:${COLORS[i % COLORS.length]}">${i + 1}</td>
@@ -462,7 +462,9 @@ document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => tab(b
   if (Object.keys(air).length) airRep = await (await fetch("air.json", { method: "POST", body: JSON.stringify(air) })).json();
   drone = await (await fetch("drone.json")).json();
   carried = await (await fetch("camera.json")).json();
-  LINES = fieldLines();
+  LINES = meta.lines || fieldLines();
+  if (meta.frame_tag) $("#fpane .tag").textContent = meta.frame_tag;
+  if (meta.map_tag) $("#mtag").textContent = meta.map_tag;
   $("#slider").max = meta.frames.length - 1;
   fv.size(); mv.size();
   mapImg.onload = () => { mv.iw = mapImg.naturalWidth; mv.ih = mapImg.naturalHeight; mv.fit(); draw(); };

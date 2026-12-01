@@ -12,6 +12,7 @@ The page can also show the drone frame at the same instant. A ground point click
 position from the drone's solved camera; a point off the ground clicked in both videos is triangulated.
 """
 import json
+import os
 import sys
 import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +21,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-ROOT = Path("data/phone")
+# HANDFIT_ROOT points the click page at another set of frames and map (the basketball court)
+ROOT = Path(os.environ.get("HANDFIT_ROOT", "data/phone"))
 PX = 12  # map pixels per yard
 XMIN, XMAX = -10.0, 66.0  # the drone never sees past the far 35
 PHONE_FIRST, PHONE_LAST = 0, 175  # reel frames of the phone shot of the play; 176+ is after the score

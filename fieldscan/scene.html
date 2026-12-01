@@ -76,6 +76,8 @@ THREE.Object3D.DEFAULT_UP.set(0, 0, 1);  // field coordinates: X along the field
 const HELMET_Z = 1.6;     // median of the hand-triangulated helmets at the snap
 const PHONE_DEPTH = 14, DRONE_DEPTH = 7;  // yards from each camera to its picture plane in orbit view
 const SPEED_MAX = 24;     // mph at the top of the trail ramp, as in the reel
+// ?speed=0 drops the mph readout: the speeds have not been checked against the field's scale
+const showSpeed = new URLSearchParams(location.search).get('speed') !== '0';
 const FONT = '-apple-system, "SF Pro Display", system-ui, sans-serif';
 
 const S = await fetch('/scene.json').then(r => r.json());
@@ -273,7 +275,7 @@ function setFrame(j) {
   const t = (F.drone.reel - 672) / 30;
   document.getElementById('info').textContent =
     `${Math.abs(t).toFixed(1)} s ${t >= 0 ? 'after' : 'before'} the snap · phone ${k} · drone ${F.drone.reel}` +
-    (lw ? ` · Lockwood ${lw[4].toFixed(1)} mph` : '');
+    (lw && showSpeed ? ` · Lockwood ${lw[4].toFixed(1)} mph` : '');
 }
 
 // labels keep a constant size on screen
@@ -368,6 +370,9 @@ resize();
 setView('orbit');
 snapTo('orbit', false); tween = null;
 controls.target.set(58, 26, 1); controls.enabled = true;
+// ?view=phone or ?view=drone opens standing in that camera (the deck's bad-weather slide)
+const startView = new URLSearchParams(location.search).get('view');
+if (rigs[startView]) setView(startView);
 
 renderer.setAnimationLoop(now => {
   if (playing) {
